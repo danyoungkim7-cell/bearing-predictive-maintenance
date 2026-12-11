@@ -1,0 +1,44 @@
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Datasets
+data/
+
+# Trained models
+*.keras
+*.h5
+*.pkl
+*.joblib
+
+# Experimental results
+mse_history*.csv
+*.npy
+*.npz
+
+# Frontend
+node_modules/
+dist/
+.next/
+
+# Logs
+*.log
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
