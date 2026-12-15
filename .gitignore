@@ -42,3 +42,14 @@ dist/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Archived experiments
+archive/
+
+# Model checkpoints
+checkpoints/
+*.pth
+*.pt
+
+# Test cache
+.pytest_cache/
