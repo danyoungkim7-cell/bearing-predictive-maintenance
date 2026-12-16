@@ -1,14 +1,15 @@
 """베어링 예지보전 FastAPI 서버."""
 
 from threading import Lock
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
-from .config import BEARINGS
+from .config import BEARINGS, INTERVAL_MIN
 from .inference import InferenceEngine
-from .simulator import replay_measurements
+from .simulator import replay_measurements, measurement_files
 
 
 app = FastAPI(
@@ -25,6 +26,7 @@ lock = Lock()
 
 class StartRequest(BaseModel):
     bearing_id: str
+    model_mode: Literal['deploy', 'lobo'] = 'deploy'
 
 
 @app.get('/health')
@@ -32,7 +34,8 @@ def health():
     return {
         'status': 'ok',
         'gbm_loaded': engine.gbm is not None,
-        'sae_loaded': engine.sae is not None
+        'sae_loaded': engine.sae is not None,
+        'lobo_loaded': bool(engine.lobo_models)
     }
 
 
@@ -52,19 +55,31 @@ def start_session(request: StartRequest):
             detail='Unknown bearing'
         )
 
+    try:
+        _, model_label = engine.select_gbm(
+            bearing, request.model_mode
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
     session_id = str(uuid4())
 
     with lock:
         sessions[session_id] = {
             'bearing_id': bearing,
-            'monitor': engine.new_monitor(),
+            'monitor': engine.new_monitor(
+                bearing, request.model_mode
+            ),
             'stream': replay_measurements(bearing),
+            'n_total': len(measurement_files(bearing)),
             'finished': False
         }
 
     return {
         'session_id': session_id,
-        'bearing_id': bearing
+        'bearing_id': bearing,
+        'model_mode': request.model_mode,
+        'model_label': model_label
     }
 
 
@@ -99,6 +114,12 @@ def step(
             state = session['monitor'].update(
                 sample['signal']
             )
+
+            # 재생 데이터에서만 알 수 있는 정답 (기록 종료까지 남은 시간).
+            # 모델 입력에는 쓰지 않고, 시연 화면에서 예측과 비교하는 용도다.
+            state['true_rul_min'] = (
+                session['n_total'] - 1 - state['index']
+            ) * INTERVAL_MIN
 
             results.append(state)
 

@@ -6,8 +6,14 @@ from plotly.subplots import make_subplots
 
 from src.config import (
     CONDITION, INTERVAL_MIN,
-    BASE_END, RMS_THRESHOLD, RMS_PERSIST
+    BASE_END, RMS_THRESHOLD, RMS_PERSIST,
+    SURGE_THRESHOLD
 )
+
+MODE_LABELS = {
+    'lobo': '검증 모드 · 시연 설비 제외 학습 (LOBO)',
+    'deploy': '배포 모델 · 전체 학습'
+}
 
 API = 'http://127.0.0.1:8000'
 
@@ -44,6 +50,8 @@ except httpx.HTTPError:
 defaults = {
     'session_id': None,
     'bearing_id': None,
+    'model_mode': None,
+    'model_label': None,
     'history': [],
     'running': False,
     'finished': False,
@@ -59,7 +67,7 @@ for key, value in defaults.items():
 s = st.session_state
 
 
-def start_session(bearing):
+def start_session(bearing, model_mode):
 
     s.running = False
     s.finished = False
@@ -68,6 +76,8 @@ def start_session(bearing):
     s.invalid = False
     s.error_msg = None
     s.bearing_id = bearing
+    s.model_mode = model_mode
+    s.model_label = None
 
     try:
         if s.session_id:
@@ -83,10 +93,14 @@ def start_session(bearing):
         result = request(
             'POST',
             '/sessions',
-            json={'bearing_id': bearing}
+            json={
+                'bearing_id': bearing,
+                'model_mode': model_mode
+            }
         )
 
         s.session_id = result['session_id']
+        s.model_label = result['model_label']
 
     except httpx.HTTPError as e:
         s.invalid = True
@@ -127,21 +141,36 @@ with st.sidebar:
 
     st.divider()
 
+    mode_options = (
+        ['lobo', 'deploy']
+        if health.get('lobo_loaded') else ['deploy']
+    )
+
+    model_mode = st.radio(
+        'RUL 모델',
+        mode_options,
+        format_func=MODE_LABELS.get,
+        help=(
+            '재생 데이터는 배포 모델의 학습에도 쓰였습니다. '
+            '검증 모드는 시연 설비를 학습에서 뺀 모델로 추론합니다.'
+        )
+    )
+
     speed = st.select_slider(
         '데이터 재생 속도',
         options=[1, 10, 25, 50, 100],
         value=100
     )
 
-    # 설비 변경 시 자동으로 세션 전환
-    if s.bearing_id != bearing:
-        start_session(bearing)
+    # 설비나 모델 변경 시 자동으로 세션 전환
+    if s.bearing_id != bearing or s.model_mode != model_mode:
+        start_session(bearing, model_mode)
 
     if st.button(
         '↻ 세션 초기화',
         use_container_width=True
     ):
-        start_session(bearing)
+        start_session(bearing, model_mode)
 
     ready = bool(
         s.session_id
@@ -178,6 +207,8 @@ with st.sidebar:
              if health['sae_loaded'] else 'SAE Error')
     st.write('🟢 GBM Model Loaded'
              if health['gbm_loaded'] else 'GBM Error')
+    st.write('🟢 LOBO Models Loaded'
+             if health.get('lobo_loaded') else '⚪ LOBO Models Unavailable')
 
     st.caption('Data Source: FEMTO-ST')
     st.caption('Mode: Accelerated Sensor Replay')
@@ -195,10 +226,16 @@ st.caption(
     '실시간 설비 상태 감시 · 이상 경보 · 잔여수명 추론'
 )
 
-st.info(
-    '과거 센서 데이터 재생 기반 프로토타입 | '
-    '배포 모델 학습에 사용된 데이터가 포함된 시연 환경'
-)
+if s.model_mode == 'lobo':
+    st.info(
+        '과거 센서 데이터 재생 기반 프로토타입 | '
+        f'RUL: {s.model_label or "LOBO 모델"} — 시연 설비를 학습에 쓰지 않은 예측'
+    )
+else:
+    st.info(
+        '과거 센서 데이터 재생 기반 프로토타입 | '
+        f'RUL: {s.model_label or "배포 모델"} — 시연 설비가 학습 데이터에 포함될 수 있음'
+    )
 
 
 @st.fragment(
@@ -260,7 +297,12 @@ def dashboard():
     # 상태 판단
     # --------------------------
 
-    if s.finished and not latest['alarm']:
+    surge = latest.get('surge') and not latest['alarm']
+
+    if surge:
+        status = '급등 감지'
+
+    elif s.finished and not latest['alarm']:
         status = '경보 없이 종료'
 
     elif latest['alarm']:
@@ -301,9 +343,9 @@ def dashboard():
             f"{latest['rms']:.3f} g"
         ),
         (
-            'HEALTH INDICATOR',
-            f"{latest['hi']:.6f}"
-            if latest['hi'] is not None else '—'
+            'HEALTH INDEX',
+            f"×{latest['hi_ratio']:.1f}"
+            if latest.get('hi_ratio') is not None else '—'
         ),
         (
             'PREDICTED RUL',
@@ -316,10 +358,26 @@ def dashboard():
         )
     ]
 
-    for col, (label, value) in zip(cols, metrics):
+    notes = [
+        None,
+        (
+            f"정상 대비 ×{latest['instant_ratio']:.1f}"
+            if latest.get('instant_ratio') is not None else None
+        ),
+        'SAE 복원 오차 · 정상 대비',
+        (
+            f"실제 {latest['true_rul_min']:.1f} min (재생 데이터 기준)"
+            if latest['rul_min'] is not None
+            and latest.get('true_rul_min') is not None else None
+        ),
+        None
+    ]
+
+    for col, (label, value), note in zip(cols, metrics, notes):
         with col:
             with st.container(border=True):
                 st.metric(label, value)
+                st.caption(note or ' ')
 
     # --------------------------
     # 경보 및 예측 안내
@@ -333,6 +391,18 @@ def dashboard():
             f'⚠ RMS 이상 경보 발생 | '
             f'FPT: {fpt_min:.2f}분 | '
             'GBM 잔여수명 추론 활성화'
+        )
+
+    elif surge:
+
+        surge_min = latest['surge_index'] * INTERVAL_MIN
+
+        st.warning(
+            f'⚠ RMS 급등 감지 ({surge_min:.2f}분) | '
+            f'순간 진동이 정상의 {SURGE_THRESHOLD:.0f}배 이상 · '
+            f'지속 조건 경보는 미확정 · RUL 예측 불가. '
+            '급격한 고장 가능성 — 즉시 점검 권고 (표시 전용 규칙)'
+            + (' | 기록 종료' if s.finished else '')
         )
 
     elif s.finished:
@@ -370,22 +440,25 @@ def dashboard():
         cols=2,
         subplot_titles=[
             '01 / Vibration RMS',
-            '02 / Normalized RMS Ratio',
-            '03 / SAE Health Indicator',
+            '02 / RMS Ratio (10-pt moving median)',
+            '03 / SAE Health Index (× baseline)',
             '04 / Remaining Useful Life'
         ],
-        vertical_spacing=0.15,
+        vertical_spacing=0.2,
         horizontal_spacing=0.08
     )
 
+    if 'hi_ratio' not in df:
+        df['hi_ratio'] = None
+
     charts = [
-        ('rms', 1, 1, '#38BDF8', 'g'),
-        ('rms_ratio', 1, 2, '#818CF8', 'Ratio'),
-        ('hi', 2, 1, '#2DD4BF', 'HI'),
-        ('rul_min', 2, 2, '#FBBF24', 'min')
+        ('rms', 1, 1, '#38BDF8', 'g', 'RMS'),
+        ('rms_ratio', 1, 2, '#818CF8', 'Ratio', 'RMS ratio'),
+        ('hi_ratio', 2, 1, '#2DD4BF', '× baseline', 'HI'),
+        ('rul_min', 2, 2, '#FBBF24', 'min', 'Predicted RUL')
     ]
 
-    for column, row, col, color, unit in charts:
+    for column, row, col, color, unit, name in charts:
 
         fig.add_trace(
             go.Scatter(
@@ -397,7 +470,7 @@ def dashboard():
                     width=2
                 ),
                 connectgaps=False,
-                name=column
+                name=name
             ),
             row=row,
             col=col
@@ -409,11 +482,62 @@ def dashboard():
             col=col
         )
 
+    # 실제 RUL (재생 데이터 기준) — 예측이 있는 구간만 비교용으로 표시
+    if 'true_rul_min' in df and df['rul_min'].notna().any():
+
+        post = df[df['rul_min'].notna()]
+
+        fig.add_trace(
+            go.Scatter(
+                x=post['age_min'],
+                y=post['true_rul_min'],
+                mode='lines',
+                line=dict(
+                    color='#94A3B8',
+                    width=1.5,
+                    dash='dot'
+                ),
+                name='Actual RUL'
+            ),
+            row=2,
+            col=2
+        )
+
+        # 경보 이후 구간만 보이도록 RUL 차트 확대
+        x0 = latest['fpt'] * INTERVAL_MIN
+        x1 = max(latest['age_min'], x0 + 1)
+        pad = (x1 - x0) * 0.04 + 0.2
+        y_max = max(
+            post['true_rul_min'].max(),
+            post['rul_min'].astype(float).max()
+        )
+
+        fig.update_xaxes(range=[x0 - pad, x1 + pad], row=2, col=2)
+        fig.update_yaxes(range=[0, y_max * 1.15 + 1], row=2, col=2)
+
+        fig.add_annotation(
+            x=0.02,
+            y=0.98,
+            xref='x4 domain',
+            yref='y4 domain',
+            xanchor='left',
+            yanchor='top',
+            showarrow=False,
+            align='left',
+            text=(
+                '<span style="color:#FBBF24">━ Predicted</span>'
+                '  <span style="color:#94A3B8">┅ Actual</span>'
+            ),
+            font=dict(size=12)
+        )
+
     fig.add_hline(
         y=RMS_THRESHOLD,
         line_dash='dash',
         line_color='#F87171',
-        annotation_text='Threshold',
+        annotation_text=f'Threshold {RMS_THRESHOLD:.1f}',
+        annotation_position='bottom left',
+        annotation_font_color='#F87171',
         row=1,
         col=2
     )
@@ -424,6 +548,15 @@ def dashboard():
             x=latest['fpt'] * INTERVAL_MIN,
             line_dash='dash',
             line_color='#F87171',
+            line_width=1.5
+        )
+
+    elif latest.get('surge_index') is not None:
+
+        fig.add_vline(
+            x=latest['surge_index'] * INTERVAL_MIN,
+            line_dash='dot',
+            line_color='#FBBF24',
             line_width=1.5
         )
 
@@ -447,15 +580,22 @@ def dashboard():
         paper_bgcolor='#111827',
         plot_bgcolor='#111827',
         font=dict(color='#CBD5E1'),
-        height=620,
+        height=680,
         showlegend=False,
-        margin=dict(l=40, r=30, t=60, b=40)
+        margin=dict(l=50, r=30, t=60, b=50)
     )
 
     fig.update_xaxes(
-        title_text='Operating Time (min)',
         gridcolor='#263244'
     )
+
+    # x축 제목은 아래 줄에만 둬서 위 차트 축 제목과 아래 차트 제목이 겹치지 않게 한다
+    for col in (1, 2):
+        fig.update_xaxes(
+            title_text='Operating Time (min)',
+            row=2,
+            col=col
+        )
 
     fig.update_yaxes(
         gridcolor='#263244'
@@ -497,6 +637,14 @@ def dashboard():
                 '이벤트': 'RMS 경보 확정 · RUL 추론 시작'
             })
 
+        if latest.get('surge_index') is not None and not latest['alarm']:
+
+            events.append({
+                '시간(min)':
+                    round(latest['surge_index'] * INTERVAL_MIN, 2),
+                '이벤트': 'RMS 급등 감지 (표시 전용)'
+            })
+
         if s.finished:
 
             events.append({
@@ -520,6 +668,7 @@ def dashboard():
         st.write('**SAE** | 비지도 정상 패턴 학습')
         st.write('**RMS** | 지속 조건 기반 이상 경보')
         st.write('**GBM** | 경보 이후 잔여수명 회귀')
+        st.write(f'**RUL 모델** | {s.model_label or "-"}')
 
         st.caption(
             f'Processed Measurements: {len(df):,}'

@@ -18,6 +18,12 @@ RMS_THRESHOLD = 2.0             # 정상 기준 대비 RMS 비율
 RMS_SMOOTH = 10                 # 이동 중앙값 길이
 RMS_PERSIST = 10                # 연속 초과 횟수
 
+# 급등 감지 (대시보드 표시 전용, 경보·RUL 활성화·평가에는 쓰지 않음)
+# 지속 조건 경보가 놓치는 급격한 고장을 화면에 "정상"처럼 보이지 않게 하기 위한 규칙.
+# 17개 베어링을 모두 본 뒤 정한 탐색적 기준: 정상 구간 오탐 0건, 미탐지 5개 중 4개 표시(기록 종료 0~1.2분 전).
+SURGE_THRESHOLD = 4.0           # 순간 RMS / 정상 기준값
+SURGE_PERSIST = 2               # 연속 초과 횟수
+
 # GBM 설정 (12번 노트북에서 확정, 변경하지 않음)
 GBM_PARAMS = dict(max_iter=300, learning_rate=0.05, loss='absolute_error', random_state=0)
 

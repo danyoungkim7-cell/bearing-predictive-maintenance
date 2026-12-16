@@ -11,7 +11,7 @@ from src.features import (
     load_npz, extract_features,
     normalize_by_own_baseline
 )
-from src.alarm import detect_fpt_rms, raw_hi, smooth_hi
+from src.alarm import detect_fpt_rms, detect_surge, raw_hi, smooth_hi
 from src.rul import build_post_features, predict_gbm
 
 
@@ -240,5 +240,80 @@ def test_end_to_end(api_client, bearing):
                 s['alarm'] for s in states[fpt:]
             )
 
+        # 급등 감지(표시 전용)도 배치 규칙과 같은 시점
+        assert states[-1]['surge_index'] == detect_surge(df['rms'])
+
+        # 재생 기준 실제 RUL: 마지막 측정 = 0
+        np.testing.assert_allclose(
+            [s['true_rul_min'] for s in states],
+            (len(df) - 1 - np.arange(len(df))) * INTERVAL_MIN
+        )
+
     finally:
         api_client.delete(f'/sessions/{sid}')
+
+
+# 5. LOBO 검증 모드: 시연 설비를 뺀 모델로 추론하고, 배치 LOBO 예측과 일치
+def test_lobo_mode_end_to_end(api_client):
+
+    from src.api import engine
+
+    if not engine.lobo_models:
+        pytest.skip('LOBO models unavailable')
+
+    bearing = 'Bearing1_1'
+    files = require_data(bearing)
+
+    df = extract_features(bearing)
+    fpt = detect_fpt_rms(df['rms'])
+    X, _, _ = build_post_features(normalize_by_own_baseline(df), fpt)
+
+    expected = np.full(len(df), np.nan)
+    expected[fpt:] = (
+        predict_gbm(engine.lobo_models[bearing], X) * INTERVAL_MIN
+    )
+
+    response = api_client.post(
+        '/sessions',
+        json={'bearing_id': bearing, 'model_mode': 'lobo'}
+    )
+    assert response.status_code == 200
+    assert response.json()['model_mode'] == 'lobo'
+    sid = response.json()['session_id']
+
+    try:
+        states = []
+        for _ in range(len(files)//100 + 2):
+            result = api_client.post(
+                f'/sessions/{sid}/step',
+                params={'count': 100}
+            ).json()
+            states.extend(result['measurements'])
+            if result['finished']:
+                break
+
+        assert len(states) == len(df)
+
+        np.testing.assert_allclose(
+            np.array([s['rul_min'] for s in states], dtype=float),
+            expected,
+            atol=1e-8,
+            rtol=1e-8,
+            equal_nan=True
+        )
+
+        # 배포 모델과는 다른 예측 (시연 설비를 학습에 쓰지 않았기 때문)
+        deploy = predict_gbm(engine.gbm, X) * INTERVAL_MIN
+        assert not np.allclose(expected[fpt:], deploy)
+
+    finally:
+        api_client.delete(f'/sessions/{sid}')
+
+
+def test_lobo_mode_rejects_unknown_mode(api_client):
+
+    response = api_client.post(
+        '/sessions',
+        json={'bearing_id': 'Bearing1_1', 'model_mode': 'other'}
+    )
+    assert response.status_code == 422

@@ -11,7 +11,8 @@ from collections import deque
 import numpy as np
 import pandas as pd
 
-from .config import BASE_START, BASE_END, RMS_THRESHOLD, RMS_SMOOTH, RMS_PERSIST
+from .config import (BASE_START, BASE_END, RMS_THRESHOLD, RMS_SMOOTH, RMS_PERSIST,
+                     SURGE_THRESHOLD, SURGE_PERSIST)
 
 
 # ----------------------------------------------------------------------------- RMS 경보
@@ -66,6 +67,40 @@ class RmsAlarmMonitor:
             if self.fpt is None and len(self.flags) == self.persist and all(self.flags):
                 self.fpt = i
         return {'index': i, 'ratio': ratio, 'alarm': self.fpt is not None, 'fpt': self.fpt}
+
+
+# ----------------------------------------------------------------------------- 급등 감지 (표시 전용)
+def detect_surge(rms, th=SURGE_THRESHOLD, persist=SURGE_PERSIST):
+    """순간 RMS / 정상 기준값이 th 이상을 persist회 연속 기록한 첫 시점. 없으면 None.
+
+    지속 조건 경보(detect_fpt_rms)를 대신하지 않는다. 대시보드 상태 표시에만 쓴다.
+    """
+    rms = np.asarray(rms, dtype=float)
+    ratio = rms / np.median(rms[BASE_START:BASE_END])
+    run = 0
+    for i in range(BASE_END, len(rms)):
+        run = run + 1 if ratio[i] >= th else 0
+        if run >= persist:
+            return i
+    return None
+
+
+class SurgeMonitor:
+    """detect_surge와 같은 규칙의 실시간 버전. 정상 기준값은 RmsAlarmMonitor와 공유한다."""
+
+    def __init__(self, th=SURGE_THRESHOLD, persist=SURGE_PERSIST):
+        self.th, self.persist = th, persist
+        self.run = 0
+        self.index = None
+
+    def update(self, i, rms, base):
+        """i: 측정 인덱스, base: 정상 기준값(기준 구간 이전에는 None)."""
+        ratio = None if base is None else float(rms / base)
+        if i >= BASE_END:
+            self.run = self.run + 1 if ratio >= self.th else 0
+            if self.index is None and self.run >= self.persist:
+                self.index = i
+        return {'instant_ratio': ratio, 'surge': self.index is not None, 'surge_index': self.index}
 
 
 # ----------------------------------------------------------------------------- SAE·HI 경보 (검증용)

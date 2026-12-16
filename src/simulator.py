@@ -4,7 +4,7 @@ from .config import BEARINGS, raw_dir, INTERVAL_MIN
 from .preprocessing import read_signal
 
 
-def replay_measurements(bearing):
+def measurement_files(bearing):
 
     if bearing not in BEARINGS:
         raise ValueError(f'Unknown bearing: {bearing}')
@@ -16,6 +16,13 @@ def replay_measurements(bearing):
 
     if not files:
         raise FileNotFoundError(bearing)
+
+    return files
+
+
+def replay_measurements(bearing):
+
+    files = measurement_files(bearing)
 
     for i, path in enumerate(files):
 

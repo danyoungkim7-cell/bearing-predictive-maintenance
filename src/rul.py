@@ -39,6 +39,21 @@ def alarm_age_baseline(train_post_intervals, elapsed):
     return np.clip(np.median(train_post_intervals) - np.asarray(elapsed), 0, None)
 
 
+def fit_lobo_models(fpt_map, norm_map, **gbm_overrides):
+    """경보가 울린 베어링마다 그 베어링을 뺀 나머지로 학습한 GBM (시연·검증용).
+
+    run_gbm_lobo와 같은 학습 데이터·설정이므로 예측값도 같다.
+    반환: {bearing: model}. 미탐지 베어링은 어느 모델의 학습에도 쓰이지 않으므로 키가 없다.
+    """
+    info = {b: build_post_features(norm_map[b], f) for b, f in fpt_map.items() if f is not None}
+    models = {}
+    for test in info:
+        train = [b for b in info if b != test]
+        models[test] = fit_gbm(np.vstack([info[b][0] for b in train]),
+                               np.concatenate([info[b][1] for b in train]), **gbm_overrides)
+    return models
+
+
 def run_gbm_lobo(fpt_map, norm_map, **gbm_overrides):
     """경보가 울린 베어링마다, 나머지 경보 베어링으로 학습한 GBM의 예측 (Leave-One-Bearing-Out).
 
